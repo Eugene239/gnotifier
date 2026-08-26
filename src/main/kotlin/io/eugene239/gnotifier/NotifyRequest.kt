@@ -5,4 +5,5 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class NotifyRequest(
     val message: String,
+    val threadId: Int? = null,
 )

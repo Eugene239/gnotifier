@@ -72,6 +72,13 @@ fun main() {
                     ),
                 )
             }
+            get("/threads") {
+                if (!call.validateBearer(config)) {
+                    call.respond(HttpStatusCode.Unauthorized)
+                    return@get
+                }
+                call.respond(config.telegramThreads)
+            }
             post("/notify") {
                 if (!call.validateBearer(config)) {
                     call.respond(HttpStatusCode.Unauthorized)
@@ -83,6 +90,7 @@ fun main() {
                     call.respond(HttpStatusCode.PayloadTooLarge)
                     return@post
                 }
+                var threadId: Int? = null
                 val text: String = when {
                     ct.match(ContentType.Application.Json) -> {
                         val payload = try {
@@ -97,6 +105,7 @@ fun main() {
                             call.respond(HttpStatusCode.BadRequest)
                             return@post
                         }
+                        threadId = payload.threadId
                         payload.message
                     }
                     ct.match(ContentType.Text.Plain) -> {
@@ -108,7 +117,14 @@ fun main() {
                         body
                     }
                     ct.match(ContentType.Application.FormUrlEncoded) -> {
-                        val message = call.receiveParameters()["message"] ?: run {
+                        val parameters = call.receiveParameters()
+                        val message = parameters["message"] ?: run {
+                            call.respond(HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val rawThreadId = parameters["threadId"]
+                        threadId = rawThreadId?.toIntOrNull()
+                        if (rawThreadId != null && threadId == null) {
                             call.respond(HttpStatusCode.BadRequest)
                             return@post
                         }
@@ -127,6 +143,10 @@ fun main() {
                     call.respond(HttpStatusCode.PayloadTooLarge)
                     return@post
                 }
+                if (threadId != null && config.telegramThreads.none { it.threadId == threadId }) {
+                    call.respond(HttpStatusCode.BadRequest)
+                    return@post
+                }
                 val clientIp = call.request.headers["X-Forwarded-For"]?.split(",")?.firstOrNull()?.trim()
                     ?: call.request.local.remoteHost
                 log.info(
@@ -138,7 +158,7 @@ fun main() {
                     len?.toString() ?: "chunked/unknown",
                     truncateForLog(text),
                 )
-                when (TelegramNotifier.send(httpClient, config, text)) {
+                when (TelegramNotifier.send(httpClient, config, text, threadId)) {
                     SendResult.Success -> call.respond(HttpStatusCode.NoContent)
                     SendResult.BadRequest -> call.respond(HttpStatusCode.BadRequest)
                     SendResult.TelegramError -> call.respond(HttpStatusCode.BadGateway)

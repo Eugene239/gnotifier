@@ -22,7 +22,12 @@ object TelegramNotifier {
     private val log = LoggerFactory.getLogger(TelegramNotifier::class.java)
     private const val TELEGRAM_MAX_MESSAGE = 4096
 
-    suspend fun send(client: HttpClient, config: Config, text: String): SendResult {
+    suspend fun send(
+        client: HttpClient,
+        config: Config,
+        text: String,
+        threadId: Int? = null,
+    ): SendResult {
         val payload = if (text.length > TELEGRAM_MAX_MESSAGE) {
             text.take(TELEGRAM_MAX_MESSAGE)
         } else {
@@ -30,7 +35,7 @@ object TelegramNotifier {
         }
         val url =
             "https://api.telegram.org/bot${config.telegramBotToken}/sendMessage"
-        val body = buildFormBody(config.telegramChatId, payload)
+        val body = buildFormBody(config.telegramChatId, payload, threadId)
         log.info(
             "Telegram request: POST https://api.telegram.org/bot***/sendMessage textLength={} text={}",
             payload.length,
@@ -60,8 +65,15 @@ object TelegramNotifier {
         }
     }
 
-    private fun buildFormBody(chatId: String, text: String): String {
+    private fun buildFormBody(chatId: String, text: String, threadId: Int?): String {
         val enc = StandardCharsets.UTF_8.name()
-        return "chat_id=${URLEncoder.encode(chatId, enc)}&text=${URLEncoder.encode(text, enc)}"
+        val fields = mutableListOf(
+            "chat_id=${URLEncoder.encode(chatId, enc)}",
+            "text=${URLEncoder.encode(text, enc)}",
+        )
+        if (threadId != null) {
+            fields += "message_thread_id=$threadId"
+        }
+        return fields.joinToString("&")
     }
 }

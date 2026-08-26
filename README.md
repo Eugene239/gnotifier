@@ -15,7 +15,7 @@ Stack: **Kotlin 2.3.20**, **Ktor 3.4.1** (Gradle plugin pins server/client deps)
 
 - Header: `Authorization: Bearer <NOTIFY_BEARER_TOKEN>` (required).
 - Body (pick one **Content-Type**):
-  - **`application/json`**: `{"message":"Hello"}`. Keys and string values must use **double quotes** in JSON. Unknown keys are ignored.
+  - **`application/json`**: `{"message":"Hello","threadId":123}`. `threadId` is optional and sends to the configured Telegram forum topic. Keys and string values must use **double quotes** in JSON. Unknown keys are ignored.
   - **`text/plain`**: the **entire body** is the message (UTF-8).
   - **`application/x-www-form-urlencoded`**: form field **`message`** (e.g. `message=Hello`).
 - Max **8192** characters for the message; empty message returns `400`.
@@ -23,6 +23,12 @@ Stack: **Kotlin 2.3.20**, **Ktor 3.4.1** (Gradle plugin pins server/client deps)
 - Errors: `401` (bad/missing token), `400` (invalid JSON, missing `message` in form, empty message, or Telegram rejected content), `413` (body too large), `415` (unsupported content type), `502` (Telegram unreachable or error).
 
 Telegram messages are capped at **4096** characters (longer input is truncated).
+
+`GET /threads`
+
+- Header: `Authorization: Bearer <NOTIFY_BEARER_TOKEN>` (required).
+- Returns the configured Telegram forum-topic directory as `[{"threadId":123,"name":"Deployments"}]`.
+- Telegram's Bot API has no endpoint to enumerate every forum topic. The directory is therefore explicitly configured, and `/notify` accepts `threadId` only from this list.
 
 ### Example request (shape)
 
@@ -55,6 +61,7 @@ curl.exe -sS -X POST "https://<your-host>/notify" -H "Authorization: Bearer <NOT
 |----------|----------|-------------|
 | `TELEGRAM_BOT_TOKEN` | yes | Bot token from [@BotFather](https://t.me/BotFather) |
 | `TELEGRAM_CHAT_ID` | yes | Channel or chat ID (channels often look like `-100xxxxxxxxxx`) |
+| `TELEGRAM_THREADS_JSON` | no | JSON topic directory, e.g. `[{"threadId":123,"name":"Deployments"}]`. Required to send to a topic; `/threads` returns this list. |
 | `NOTIFY_BEARER_TOKEN` | yes | Secret for `Authorization: Bearer …` |
 | `PORT` | no | HTTP port (default `8080`) |
 
