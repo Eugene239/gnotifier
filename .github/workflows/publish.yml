@@ -66,7 +66,7 @@ jobs:
             exit 0
           fi
           if [ -n "$DEPLOY_WEBHOOK_TOKEN" ]; then
-            curl --connect-timeout 10 --max-time 60 -fsS -X GET "$WEBHOOK_URL" -H "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN"
+            curl --connect-timeout 10 --max-time 60 -fsS -X POST "$WEBHOOK_URL" -H "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN"
           else
-            curl --connect-timeout 10 --max-time 60 -fsS -X GET "$WEBHOOK_URL"
+            curl --connect-timeout 10 --max-time 60 -fsS -X POST "$WEBHOOK_URL"
           fi
