@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import java.util.Collections
 import io.ktor.http.*
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
@@ -11,7 +13,7 @@ import kotlin.test.*
 
 class NotificationTest {
     @Test fun `API routes by name supports forms and legacy IDs and rejects ambiguous input`() = testApplication {
-        val requests = mutableListOf<Pair<String, String>>()
+        val requests = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
         val telegram = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath.substringAfterLast('/')
             val body = (request.body as io.ktor.http.content.TextContent).text
@@ -42,6 +44,7 @@ class NotificationTest {
         assertEquals(3, requests.count { it.first == "sendMessage" && "message_thread_id=42" in it.second })
         val directory = client.get("/threads") { bearerAuth("bearer") }
         assertEquals(HttpStatusCode.OK, directory.status)
+        assertEquals("""[{"threadId":42,"name":"Deploy"}]""", directory.bodyAsText())
         telegram.close()
     }
 
