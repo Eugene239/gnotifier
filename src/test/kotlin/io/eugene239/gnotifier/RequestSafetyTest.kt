@@ -9,6 +9,8 @@ import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import kotlin.test.*
 
@@ -52,7 +54,20 @@ class RequestSafetyTest {
             bearerAuth("bearer"); header("Idempotency-Key", "deploy-42")
             contentType(ContentType.Text.Plain); setBody(text)
         }
-        assertEquals(HttpStatusCode.NoContent, notify("hello").status)
+        // The retry worker can claim the delivery before the HTTP handler.
+        val first = notify("hello")
+        assertTrue(first.status in setOf(HttpStatusCode.NoContent, HttpStatusCode.Accepted))
+        if (first.status == HttpStatusCode.Accepted) {
+            assertEquals("/deliveries/deploy-42", first.headers[HttpHeaders.Location])
+            withTimeout(5_000) {
+                while (true) {
+                    val delivery = client.get("/deliveries/deploy-42") { bearerAuth("bearer") }
+                    assertEquals(HttpStatusCode.OK, delivery.status)
+                    if ("SENT" in delivery.bodyAsText()) break
+                    delay(10)
+                }
+            }
+        }
         assertEquals(HttpStatusCode.NoContent, notify("hello").status)
         assertEquals(1, sends)
         assertEquals(HttpStatusCode.Conflict, notify("changed").status)

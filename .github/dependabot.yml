@@ -4,11 +4,22 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      build-ci:
+        patterns: ["actions/*", "gradle/actions/*"]
+      docker-publish:
+        patterns: ["docker/*"]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    groups:
+      java-images:
+        patterns: ["eclipse-temurin", "bellsoft/liberica-openjre-alpine-musl"]
   - package-ecosystem: gradle
     directory: /
     schedule:
       interval: weekly
+    groups:
+      kotlin-compiler-plugins:
+        patterns: ["jvm", "plugin.serialization", "org.jetbrains.kotlin.jvm*", "org.jetbrains.kotlin.plugin.serialization*"]
