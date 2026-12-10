@@ -7,3 +7,8 @@ build
 .cursor
 **/.DS_Store
 local.properties
+.env
+.env.*
+data
+*.pem
+*.key
