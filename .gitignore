@@ -4,3 +4,7 @@ build/
 *.iml
 .kotlin/
 local.properties
+data/
+.env
+.env.*
+!.env.example

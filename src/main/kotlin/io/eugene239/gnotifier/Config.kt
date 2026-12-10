@@ -8,6 +8,7 @@ data class Config(
     val telegramThreads: List<TelegramThread>,
     val notifyBearerToken: String,
     val port: Int,
+    val telegramThreadsFile: String = "data/threads.json",
 ) {
     companion object {
         fun fromEnv(): Config {
@@ -23,6 +24,9 @@ data class Config(
                 telegramThreads = threads,
                 notifyBearerToken = bearer,
                 port = port,
+                telegramThreadsFile = System.getenv("TELEGRAM_THREADS_FILE")?.also {
+                    require(it.isNotBlank()) { "TELEGRAM_THREADS_FILE must not be blank" }
+                } ?: "data/threads.json",
             )
         }
 

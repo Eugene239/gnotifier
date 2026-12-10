@@ -1,0 +1,61 @@
+package io.eugene239.gnotifier
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import kotlin.test.*
+
+class TopicDirectoryTest {
+    @Test fun `create once under concurrency and reload on restart`() = runBlocking {
+        val file = Files.createTempDirectory("topics").resolve("threads.json")
+        val directory = TopicDirectory("-1001", file)
+        var creates = 0
+        val ids = (1..20).map {
+            async { directory.resolve("Релизы 🚀") { delay(10); creates++; 42 } }
+        }.awaitAll()
+        assertEquals(List(20) { 42 }, ids)
+        assertEquals(1, creates)
+        val restarted = TopicDirectory("-1001", file)
+        assertEquals(42, restarted.resolve("Релизы 🚀") { error("must not create") })
+        assertEquals(listOf(TelegramThread(42, "Релизы 🚀")), restarted.list())
+    }
+
+    @Test fun `seed imports survive restart and conflicting or corrupt state fails closed`() = runBlocking {
+        val file = Files.createTempDirectory("topics").resolve("threads.json")
+        TopicDirectory("chat", file, listOf(TelegramThread(7, "Deploy")))
+        assertEquals(7, TopicDirectory("chat", file).resolve("Deploy") { error("create") })
+        assertFailsWith<IllegalArgumentException> { TopicDirectory("other", file) }
+        assertFailsWith<IllegalArgumentException> {
+            TopicDirectory("chat", file, listOf(TelegramThread(8, "Deploy")))
+        }
+        Files.writeString(file, "broken")
+        assertFails { TopicDirectory("chat", file) }
+        assertEquals("broken", Files.readString(file))
+    }
+
+    @Test fun `validation and creation failure do not register a topic`() = runBlocking {
+        val file = Files.createTempDirectory("topics").resolve("threads.json")
+        val directory = TopicDirectory("chat", file)
+        for (name in listOf("", "  ", " Deploy", "x".repeat(129))) {
+            assertFailsWith<IllegalArgumentException> { directory.resolve(name) { error("create") } }
+        }
+        assertFailsWith<TopicCreationException> { directory.resolve("Deploy") { throw TopicCreationException() } }
+        assertTrue(directory.list().isEmpty())
+        assertTrue(TopicDirectory("chat", file).list().isEmpty())
+    }
+
+    @Test fun `failed save keeps ID in memory and retries without duplicate creation`() = runBlocking {
+        val root = Files.createTempDirectory("topics")
+        val file = root.resolve("threads.json")
+        val directory = TopicDirectory("chat", file)
+        Files.delete(file)
+        Files.delete(root)
+        Files.writeString(root, "block parent directory")
+        assertFailsWith<java.io.IOException> { directory.resolve("Deploy") { 99 } }
+        Files.delete(root)
+        assertEquals(99, directory.resolve("Deploy") { error("must not create twice") })
+        assertEquals(99, TopicDirectory("chat", file).resolve("Deploy") { error("must reload") })
+    }
+}

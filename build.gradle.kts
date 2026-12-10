@@ -64,6 +64,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json")
     implementation("io.ktor:ktor-client-core")
     implementation("io.ktor:ktor-client-java")
+    testImplementation(kotlin("test"))
+    testImplementation("io.ktor:ktor-client-mock")
+    testImplementation("io.ktor:ktor-server-test-host")
     runtimeOnly("ch.qos.logback:logback-classic:1.5.16")
 }
 

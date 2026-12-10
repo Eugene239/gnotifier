@@ -18,6 +18,8 @@ FROM bellsoft/liberica-openjre-alpine-musl:21
 WORKDIR /app
 RUN addgroup -S app && adduser -S -u 10001 -G app appuser
 COPY --from=build /src/build/libs/gnotifier-all.jar /app/app.jar
+RUN mkdir -p /app/data && chown appuser:app /app/data
+ENV TELEGRAM_THREADS_FILE=/app/data/threads.json
 USER 10001
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:+UseSerialGC", "-Xms32m", "-Xmx128m", "-jar", "/app/app.jar"]
