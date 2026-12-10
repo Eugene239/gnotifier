@@ -8,7 +8,7 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class DeliveryOutboxTest {
-    @Test fun `pending delivery survives restart and completed key prevents resending`() = runBlocking {
+    @Test fun `pending delivery survives restart and completed key prevents resending`() = runBlocking<Unit> {
         val root = Files.createTempDirectory("outbox")
         DeliveryOutbox(root, "chat").use { it.enqueue("deploy-1", "hash", "hello", 42) }
         DeliveryOutbox(root, "chat").use { box ->
@@ -24,7 +24,7 @@ class DeliveryOutboxTest {
         }
     }
 
-    @Test fun `concurrent retries of the same key send once`() = runBlocking {
+    @Test fun `concurrent retries of the same key send once`() = runBlocking<Unit> {
         DeliveryOutbox(Files.createTempDirectory("outbox"), "chat").use { box ->
             box.enqueue("id", "hash", "hello", null)
             var sends = 0
@@ -33,7 +33,7 @@ class DeliveryOutboxTest {
         }
     }
 
-    @Test fun `rate limit respects retry_after and backoff before exhausting retries`() = runBlocking {
+    @Test fun `rate limit respects retry_after and backoff before exhausting retries`() = runBlocking<Unit> {
         var time = 0L
         val root = Files.createTempDirectory("outbox")
         DeliveryOutbox(root, "chat", now = { time }).use { box ->
@@ -56,7 +56,7 @@ class DeliveryOutboxTest {
         }
     }
 
-    @Test fun `capacity expires terminal keys after a day but never drops pending jobs`() = runBlocking {
+    @Test fun `capacity expires terminal keys after a day but never drops pending jobs`() = runBlocking<Unit> {
         var time = 0L
         DeliveryOutbox(Files.createTempDirectory("outbox"), "chat", 1, now = { time }).use { box ->
             box.enqueue("one", "h", "first", null)
@@ -70,7 +70,7 @@ class DeliveryOutboxTest {
         }
     }
 
-    @Test fun `storage failure after successful send does not resend in live process`() = runBlocking {
+    @Test fun `storage failure after successful send does not resend in live process`() = runBlocking<Unit> {
         val parent = Files.createTempDirectory("outbox")
         val root = parent.resolve("data")
         val moved = parent.resolve("moved")
@@ -90,7 +90,7 @@ class DeliveryOutboxTest {
         DeliveryOutbox(root, "chat").use { assertEquals(DeliveryState.SENT, it.status("id")!!.state) }
     }
 
-    @Test fun `single owner chat binding and corrupt state fail closed`() = runBlocking {
+    @Test fun `single owner chat binding and corrupt state fail closed`() = runBlocking<Unit> {
         val root = Files.createTempDirectory("outbox")
         DeliveryOutbox(root, "chat").use {
             assertFails { DeliveryOutbox(root, "chat") }

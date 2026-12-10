@@ -8,7 +8,7 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class TopicDirectoryTest {
-    @Test fun `create once under concurrency and reload on restart`() = runBlocking {
+    @Test fun `create once under concurrency and reload on restart`() = runBlocking<Unit> {
         val file = Files.createTempDirectory("topics").resolve("threads.json")
         val directory = TopicDirectory("-1001", file)
         var creates = 0
@@ -22,7 +22,7 @@ class TopicDirectoryTest {
         assertEquals(listOf(TelegramThread(42, "Releases 🚀")), restarted.list())
     }
 
-    @Test fun `seed imports survive restart and conflicting or corrupt state fails closed`() = runBlocking {
+    @Test fun `seed imports survive restart and conflicting or corrupt state fails closed`() = runBlocking<Unit> {
         val file = Files.createTempDirectory("topics").resolve("threads.json")
         TopicDirectory("chat", file, listOf(TelegramThread(7, "Deploy")))
         assertEquals(7, TopicDirectory("chat", file).resolve("Deploy") { error("create") })
@@ -35,7 +35,7 @@ class TopicDirectoryTest {
         assertEquals("broken", Files.readString(file))
     }
 
-    @Test fun `validation and creation failure do not register a topic`() = runBlocking {
+    @Test fun `validation and creation failure do not register a topic`() = runBlocking<Unit> {
         val file = Files.createTempDirectory("topics").resolve("threads.json")
         val directory = TopicDirectory("chat", file)
         for (name in listOf("", "  ", " Deploy", "x".repeat(129))) {
@@ -46,7 +46,7 @@ class TopicDirectoryTest {
         assertTrue(TopicDirectory("chat", file).list().isEmpty())
     }
 
-    @Test fun `failed save keeps ID in memory and retries without duplicate creation`() = runBlocking {
+    @Test fun `failed save keeps ID in memory and retries without duplicate creation`() = runBlocking<Unit> {
         val root = Files.createTempDirectory("topics")
         val file = root.resolve("threads.json")
         val directory = TopicDirectory("chat", file)
@@ -58,7 +58,7 @@ class TopicDirectoryTest {
         assertEquals(99, directory.resolve("Deploy") { error("must not create twice") })
         assertEquals(99, TopicDirectory("chat", file).resolve("Deploy") { error("must reload") })
     }
-    @Test fun `topic policy limits only creation and persists the total quota`() = runBlocking {
+    @Test fun `topic policy limits only creation and persists the total quota`() = runBlocking<Unit> {
         var time = 0L
         val file = Files.createTempDirectory("topic-policy").resolve("threads.json")
         val directory = TopicDirectory("chat", file, maxTopics = 2, creationsPerMinute = 1, now = { time })
