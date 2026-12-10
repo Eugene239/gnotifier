@@ -18,15 +18,16 @@ import kotlinx.serialization.json.booleanOrNull
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-enum class SendResult {
-    Success,
-    BadRequest,
-    TelegramError,
+sealed interface SendResult {
+    data object Success : SendResult
+    data object BadRequest : SendResult
+    data object TelegramError : SendResult
+    data class Retry(val afterSeconds: Long = 1, val rateLimited: Boolean = false) : SendResult
 }
 
 object TelegramNotifier {
     private val log = LoggerFactory.getLogger(TelegramNotifier::class.java)
-    private const val TELEGRAM_MAX_MESSAGE = 4096
+    const val TELEGRAM_MAX_MESSAGE = 4096
 
     suspend fun send(
         client: HttpClient,
@@ -34,11 +35,8 @@ object TelegramNotifier {
         text: String,
         threadId: Int? = null,
     ): SendResult {
-        val payload = if (text.length > TELEGRAM_MAX_MESSAGE) {
-            text.take(TELEGRAM_MAX_MESSAGE)
-        } else {
-            text
-        }
+        if (text.isEmpty() || text.codePointCount(0, text.length) > TELEGRAM_MAX_MESSAGE) return SendResult.BadRequest
+        val payload = text
         val url =
             "https://api.telegram.org/bot${config.telegramBotToken}/sendMessage"
         val body = buildFormBody(config.telegramChatId, payload, threadId)
@@ -47,7 +45,14 @@ object TelegramNotifier {
                 header(HttpHeaders.ContentType, ContentType.Application.FormUrlEncoded.toString())
                 setBody(body)
             }
-            val result = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val raw = response.bodyAsText()
+            val result = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            if (response.status.value == 429 || response.status.value >= 500) {
+                val seconds = result?.get("parameters")?.jsonObject?.get("retry_after")?.jsonPrimitive?.intOrNull
+                    ?.toLong()?.coerceIn(1, 86400) ?: 1L
+                return SendResult.Retry(seconds, rateLimited = response.status.value == 429)
+            }
+            if (result == null) return SendResult.TelegramError
             if (response.status != HttpStatusCode.OK || result["ok"]?.jsonPrimitive?.booleanOrNull != true) {
                 val code = result["error_code"]?.jsonPrimitive?.intOrNull
                 log.warn("Telegram send rejected: status={} code={}", response.status.value, code)
@@ -58,7 +63,7 @@ object TelegramNotifier {
             throw e
         } catch (e: Exception) {
             log.warn("Telegram send failed: {}", e.javaClass.simpleName)
-            SendResult.TelegramError
+            SendResult.Retry()
         }
     }
 

@@ -9,6 +9,11 @@ data class Config(
     val notifyBearerToken: String,
     val port: Int,
     val telegramThreadsFile: String = "data/threads.json",
+    val autoCreateTopics: Boolean = true,
+    val maxTopics: Int = 100,
+    val topicCreationsPerMinute: Int = 5,
+    val requestsPerMinute: Int = 60,
+    val maxDeliveries: Int = 1000,
 ) {
     companion object {
         fun fromEnv(): Config {
@@ -24,11 +29,22 @@ data class Config(
                 telegramThreads = threads,
                 notifyBearerToken = bearer,
                 port = port,
+                autoCreateTopics = System.getenv("TELEGRAM_AUTO_CREATE_TOPICS")?.let {
+                    requireNotNull(it.toBooleanStrictOrNull()) { "TELEGRAM_AUTO_CREATE_TOPICS must be true or false" }
+                } ?: true,
+                maxTopics = positiveInt("TELEGRAM_MAX_TOPICS", 100),
+                topicCreationsPerMinute = positiveInt("TELEGRAM_TOPIC_CREATIONS_PER_MINUTE", 5),
+                requestsPerMinute = positiveInt("NOTIFY_REQUESTS_PER_MINUTE", 60),
+                maxDeliveries = positiveInt("NOTIFY_MAX_DELIVERIES", 1000),
                 telegramThreadsFile = System.getenv("TELEGRAM_THREADS_FILE")?.also {
                     require(it.isNotBlank()) { "TELEGRAM_THREADS_FILE must not be blank" }
                 } ?: "data/threads.json",
             )
         }
+
+        private fun positiveInt(name: String, default: Int): Int = System.getenv(name)?.let {
+            requireNotNull(it.toIntOrNull()?.takeIf { number -> number in 1..100_000 }) { "$name must be 1-100000" }
+        } ?: default
 
         private fun env(name: String): String =
             System.getenv(name)?.takeIf { it.isNotBlank() }

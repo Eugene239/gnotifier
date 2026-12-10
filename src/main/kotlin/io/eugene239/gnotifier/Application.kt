@@ -3,41 +3,33 @@ package io.eugene239.gnotifier
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.server.application.Application
-import io.ktor.server.application.ApplicationStopped
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import io.ktor.serialization.JsonConvertException
+import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.ApplicationCall
-import io.ktor.server.application.ApplicationStarted
-import io.ktor.server.application.install
-import io.ktor.server.application.log
+import io.ktor.server.application.*
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
-import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
-import io.ktor.server.request.contentType
-import io.ktor.server.request.receive
-import io.ktor.server.request.receiveParameters
-import io.ktor.server.request.receiveText
-import io.ktor.server.response.respond
-import io.ktor.server.routing.get
-import io.ktor.server.routing.post
-import io.ktor.server.routing.routing
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.SerializationException
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.io.IOException
-import java.nio.file.Path
 import java.lang.management.ManagementFactory
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.UUID
 
 internal const val MAX_BODY_BYTES = 8192
-
 private val log = LoggerFactory.getLogger("io.eugene239.gnotifier")
+private val requestJson = Json { ignoreUnknownKeys = true }
 
 fun main() {
     val config = Config.fromEnv()
@@ -55,148 +47,176 @@ fun main() {
 }
 
 fun Application.notificationModule(config: Config, httpClient: HttpClient) {
-    val topics = TopicDirectory(config.telegramChatId, Path.of(config.telegramThreadsFile), config.telegramThreads)
-    install(ContentNegotiation) {
-        json(
-            Json {
-                ignoreUnknownKeys = true
-                isLenient = false
-                explicitNulls = false
-            },
-        )
+    val threadsFile = Path.of(config.telegramThreadsFile).toAbsolutePath()
+    // Acquire the process lock before loading the topic directory.
+    val outbox = DeliveryOutbox(threadsFile.parent.resolve("outbox"), config.telegramChatId, config.maxDeliveries)
+    monitor.subscribe(ApplicationStopped) { outbox.close() }
+    val topics = try {
+        TopicDirectory(config.telegramChatId, threadsFile, config.telegramThreads,
+            config.autoCreateTopics, config.maxTopics, config.topicCreationsPerMinute)
+    } catch (e: Exception) {
+        outbox.close()
+        throw e
     }
+    val requests = RateLimiter(config.requestsPerMinute)
+    install(ContentNegotiation) { json() }
     install(StatusPages) {
         exception<Throwable> { call, cause ->
-            call.application.log.error("Unhandled failure", cause)
-            call.respond(HttpStatusCode.InternalServerError)
+            when (cause) {
+                is CancellationException -> throw cause
+                is IdempotencyConflictException -> call.respondText("Idempotency key already used with a different payload", status = HttpStatusCode.Conflict)
+                is OutboxFullException -> call.respondText("Outbox capacity reached", status = HttpStatusCode.ServiceUnavailable)
+                is IOException -> {
+                    log.error("Persistent storage unavailable")
+                    call.respondText("Persistent storage unavailable", status = HttpStatusCode.ServiceUnavailable)
+                }
+                else -> {
+                    // Exception text can include credentials or notification content.
+                    log.error("Unhandled failure: {}", cause.javaClass.simpleName)
+                    call.respond(HttpStatusCode.InternalServerError)
+                }
+            }
         }
     }
     monitor.subscribe(ApplicationStarted) {
         launch {
-            when (TelegramNotifier.send(httpClient, config, "Gnotifier Started")) {
-                SendResult.Success -> { }
-                else -> log.warn("Startup Telegram notification failed")
+            TelegramNotifier.send(httpClient, config, "Gnotifier Started")
+            while (isActive) {
+                try {
+                    for (id in outbox.due()) {
+                        outbox.deliver(id) { text, thread -> TelegramNotifier.send(httpClient, config, text, thread) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IOException) {
+                    log.error("Outbox retry paused: persistent storage unavailable")
+                }
+                delay(1000)
             }
         }
     }
     routing {
         get("/health") {
-            call.respond(
-                HealthResponse(
-                    status = "ok",
-                    uptimeMs = ManagementFactory.getRuntimeMXBean().uptime,
-                    version = BuildInfo.version,
-                ),
-            )
+            call.respond(HealthResponse("ok", ManagementFactory.getRuntimeMXBean().uptime, BuildInfo.version))
         }
         get("/threads") {
-            if (!call.validateBearer(config)) {
-                call.respond(HttpStatusCode.Unauthorized)
-                return@get
-            }
+            if (!call.authorize(config, requests)) return@get
             call.respond(topics.list())
         }
+        get("/deliveries/{id}") {
+            if (!call.authorize(config, requests)) return@get
+            val id = call.parameters["id"] ?: ""
+            if (!DeliveryOutbox.validId(id)) {
+                call.respond(HttpStatusCode.BadRequest)
+                return@get
+            }
+            val status = outbox.status(id)
+            if (status == null) call.respond(HttpStatusCode.NotFound) else call.respond(status)
+        }
         post("/notify") {
-            if (!call.validateBearer(config)) {
-                call.respond(HttpStatusCode.Unauthorized)
+            if (!call.authorize(config, requests)) return@post
+            val ct = call.request.contentType()
+            if (!ct.match(ContentType.Application.Json) && !ct.match(ContentType.Text.Plain) &&
+                !ct.match(ContentType.Application.FormUrlEncoded)) {
+                call.respond(HttpStatusCode.UnsupportedMediaType)
                 return@post
             }
-            val ct = call.request.contentType()
             val len = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
             if (len != null && len > MAX_BODY_BYTES) {
                 call.respond(HttpStatusCode.PayloadTooLarge)
                 return@post
             }
-            var threadId: Int? = null
-            var topic: String? = null
-            val text: String = when {
-                ct.match(ContentType.Application.Json) -> {
-                    val payload = try {
-                        call.receive<NotifyRequest>()
-                    } catch (e: BadRequestException) {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@post
-                    } catch (e: SerializationException) {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@post
-                    } catch (e: JsonConvertException) {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@post
-                    }
-                    topic = payload.topic
-                    threadId = payload.threadId
-                    payload.message
-                }
-                ct.match(ContentType.Text.Plain) -> {
-                    val body = call.receiveText()
-                    if (body.length > MAX_BODY_BYTES) {
-                        call.respond(HttpStatusCode.PayloadTooLarge)
-                        return@post
-                    }
-                    body
-                }
-                ct.match(ContentType.Application.FormUrlEncoded) -> {
-                    val parameters = call.receiveParameters()
-                    val message = parameters["message"] ?: run {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@post
-                    }
-                    topic = parameters["topic"]
-                    val rawThreadId = parameters["threadId"]
-                    threadId = rawThreadId?.toIntOrNull()
-                    if (rawThreadId != null && threadId == null) {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@post
-                    }
-                    message
-                }
-                else -> {
-                    call.respond(HttpStatusCode.UnsupportedMediaType)
-                    return@post
-                }
-            }
-            if (text.isEmpty()) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
-            if (text.length > MAX_BODY_BYTES) {
+            // Bound actual bytes read even for chunked bodies and ignored JSON/form fields.
+            val channel = call.receiveChannel()
+            val bytes = channel.readRemaining(MAX_BODY_BYTES.toLong() + 1).readByteArray()
+            if (bytes.size > MAX_BODY_BYTES) {
+                channel.cancel()
                 call.respond(HttpStatusCode.PayloadTooLarge)
                 return@post
             }
-            if (topic != null && (threadId != null || !TopicDirectory.validName(topic))) {
+            val payload = try {
+                val body = bytes.decodeToString(throwOnInvalidSequence = true)
+                when {
+                    ct.match(ContentType.Application.Json) -> requestJson.decodeFromString<NotifyRequest>(body)
+                    ct.match(ContentType.Text.Plain) -> NotifyRequest(body)
+                    else -> {
+                        val form = parseQueryString(body)
+                        val id = form["threadId"]
+                        require(id == null || id.toIntOrNull() != null)
+                        NotifyRequest(requireNotNull(form["message"]), id?.toInt(), form["topic"])
+                    }
+                }
+            } catch (_: IllegalArgumentException) {
+                call.respond(HttpStatusCode.BadRequest)
+                return@post
+            } catch (_: java.nio.charset.CharacterCodingException) {
                 call.respond(HttpStatusCode.BadRequest)
                 return@post
             }
+            val text = payload.message
+            if (text.isEmpty() || text.codePointCount(0, text.length) > TelegramNotifier.TELEGRAM_MAX_MESSAGE ||
+                payload.topic != null && (payload.threadId != null || !TopicDirectory.validName(payload.topic))) {
+                call.respond(HttpStatusCode.BadRequest)
+                return@post
+            }
+            val id = call.request.headers["Idempotency-Key"] ?: UUID.randomUUID().toString()
+            if (!DeliveryOutbox.validId(id)) {
+                call.respond(HttpStatusCode.BadRequest)
+                return@post
+            }
+            val fingerprint = DeliveryOutbox.digest(requestJson.encodeToString(payload))
+            call.response.header("Delivery-ID", id)
+            call.response.header(HttpHeaders.Location, "/deliveries/$id")
+            val existing = outbox.existing(id, fingerprint)
+            if (existing != null) {
+                call.deliveryResponse(existing)
+                return@post
+            }
+            var threadId = payload.threadId
             if (threadId != null && topics.list().none { it.threadId == threadId }) {
                 call.respond(HttpStatusCode.BadRequest)
                 return@post
             }
-            if (topic != null) {
+            if (payload.topic != null) {
                 threadId = try {
-                    topics.resolve(topic) { TelegramNotifier.createTopic(httpClient, config, it) }
+                    topics.resolve(payload.topic) { TelegramNotifier.createTopic(httpClient, config, it) }
+                } catch (e: TopicPolicyException) {
+                    call.response.header(HttpHeaders.RetryAfter, "60")
+                    call.respondText(if (e.disabled) "Automatic topic creation is disabled" else "Topic creation limit reached",
+                        status = if (e.disabled) HttpStatusCode.Forbidden else HttpStatusCode.TooManyRequests)
+                    return@post
                 } catch (_: TopicCreationException) {
                     call.respond(HttpStatusCode.BadGateway)
                     return@post
-                } catch (_: IOException) {
-                    log.error("Failed to persist topic directory")
-                    call.respond(HttpStatusCode.ServiceUnavailable)
-                    return@post
                 }
             }
-            log.info("Incoming notify: messageLength={} threadId={}", text.length, threadId)
-            when (TelegramNotifier.send(httpClient, config, text, threadId)) {
-                SendResult.Success -> call.respond(HttpStatusCode.NoContent)
-                SendResult.BadRequest -> call.respond(HttpStatusCode.BadRequest)
-                SendResult.TelegramError -> call.respond(HttpStatusCode.BadGateway)
-            }
+            outbox.enqueue(id, fingerprint, text, threadId)
+            val status = outbox.deliver(id) { message, thread -> TelegramNotifier.send(httpClient, config, message, thread) }
+            call.deliveryResponse(requireNotNull(status))
         }
     }
 }
 
-private fun ApplicationCall.validateBearer(config: Config): Boolean {
-    val header = request.headers[HttpHeaders.Authorization] ?: return false
-    val prefix = "Bearer "
-    if (!header.startsWith(prefix)) return false
-    val token = header.removePrefix(prefix).trim()
-    return token == config.notifyBearerToken
+private suspend fun ApplicationCall.deliveryResponse(status: DeliveryStatus) {
+    when (status.state) {
+        DeliveryState.SENT -> respond(HttpStatusCode.NoContent)
+        DeliveryState.PENDING -> respond(HttpStatusCode.Accepted, status)
+        DeliveryState.REJECTED -> respond(HttpStatusCode.BadRequest, status)
+        DeliveryState.FAILED -> respond(HttpStatusCode.BadGateway, status)
+    }
+}
+
+private suspend fun ApplicationCall.authorize(config: Config, limiter: RateLimiter): Boolean {
+    val header = request.headers[HttpHeaders.Authorization]
+    val token = header?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()
+    if (token == null || !MessageDigest.isEqual(token.toByteArray(), config.notifyBearerToken.toByteArray())) {
+        respond(HttpStatusCode.Unauthorized)
+        return false
+    }
+    if (!limiter.allow()) {
+        response.header(HttpHeaders.RetryAfter, "60")
+        respond(HttpStatusCode.TooManyRequests)
+        return false
+    }
+    return true
 }

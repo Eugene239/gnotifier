@@ -6,20 +6,21 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.StandardOpenOption.WRITE
 
 /** One process owns this directory. Persist before sending; never silently reset corrupt state. */
 class TopicDirectory(
     private val chatId: String,
     private val file: Path,
     seeds: List<TelegramThread> = emptyList(),
+    private val autoCreate: Boolean = true,
+    private val maxTopics: Int = 100,
+    creationsPerMinute: Int = 5,
+    now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val mutex = Mutex()
+    private val creationLimiter = RateLimiter(creationsPerMinute, now)
     private val json = Json { prettyPrint = true }
     private var dirty = false
     private val threads: MutableMap<String, TelegramThread>
@@ -48,6 +49,10 @@ class TopicDirectory(
     suspend fun resolve(name: String, create: suspend (String) -> Int): Int {
         require(validName(name)) { "topic must contain 1-128 characters, without surrounding whitespace" }
         return mutex.withLock {
+            if (name !in threads) {
+                if (!autoCreate) throw TopicPolicyException(disabled = true)
+                if (threads.size >= maxTopics || !creationLimiter.allow()) throw TopicPolicyException()
+            }
             val thread = threads[name] ?: TelegramThread(create(name), name).also {
                 require(it.threadId > 0) { "Telegram returned an invalid topic ID" }
                 threads[name] = it
@@ -64,16 +69,7 @@ class TopicDirectory(
     }
 
     private fun persist() {
-        val target = file.toAbsolutePath()
-        Files.createDirectories(target.parent)
-        val temp = Files.createTempFile(target.parent, ".threads-", ".tmp")
-        try {
-            Files.writeString(temp, json.encodeToString(SavedTopics(chatId, threads.values.sortedBy { it.threadId })))
-            FileChannel.open(temp, WRITE).use { it.force(true) }
-            Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temp)
-        }
+        atomicWrite(file, json.encodeToString(SavedTopics(chatId, threads.values.sortedBy { it.threadId })))
     }
 
     private fun validate(values: List<TelegramThread>) {
