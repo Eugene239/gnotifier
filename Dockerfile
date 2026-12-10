@@ -14,7 +14,7 @@ RUN chmod +x gradlew \
     && export BUILD_DATE \
     && ./gradlew buildFatJar --no-daemon -PbuildInfoSha="${GIT_SHA}" -PbuildInfoDate="${BUILD_DATE}"
 
-FROM bellsoft/liberica-openjre-alpine-musl:21@sha256:cb0d8e5b79aa25aef8abad558d3ce19a4cf1d8ba99a51036ff34e8b46408aabe
+FROM bellsoft/liberica-openjre-alpine-musl:27@sha256:f61da29bd45cdbae7525ba2e8a82509664a7ffda543e95e093c1ebaac3cf3703
 WORKDIR /app
 RUN addgroup -S app && adduser -S -u 10001 -G app appuser
 COPY --from=build /src/build/libs/gnotifier-all.jar /app/app.jar
