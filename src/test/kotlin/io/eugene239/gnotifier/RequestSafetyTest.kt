@@ -72,6 +72,50 @@ class RequestSafetyTest {
         telegram.close()
     }
 
+    @Test fun `retryable Telegram rejection returns accepted and duplicate key does not resend`() = testApplication {
+        var notificationSends = 0
+        val telegram = HttpClient(MockEngine { request ->
+            val form = parseQueryString((request.body as io.ktor.http.content.TextContent).text)
+            if (form["text"] == "hello") {
+                notificationSends++
+                respond("""{"ok":false,"parameters":{"retry_after":3600}}""", HttpStatusCode.TooManyRequests)
+            } else respond("""{"ok":true}""")
+        })
+        application { notificationModule(config(), telegram) }
+        repeat(2) {
+            val response = client.post("/notify") {
+                bearerAuth("bearer"); header("Idempotency-Key", "pending-1")
+                contentType(ContentType.Text.Plain); setBody("hello")
+            }
+            assertEquals(HttpStatusCode.Accepted, response.status)
+            assertEquals("pending-1", response.headers["Delivery-ID"])
+            assertEquals("/deliveries/pending-1", response.headers[HttpHeaders.Location])
+        }
+        assertEquals(1, notificationSends)
+        telegram.close()
+    }
+
+    @Test fun `disabled topic creation and full outbox fail explicitly`() = testApplication {
+        var creates = 0
+        val telegram = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("createForumTopic")) creates++
+            respond("""{"ok":true}""")
+        })
+        application { notificationModule(config().copy(autoCreateTopics = false, maxDeliveries = 1), telegram) }
+        assertEquals(HttpStatusCode.Forbidden, client.post("/notify") {
+            bearerAuth("bearer"); contentType(ContentType.Application.Json)
+            setBody("""{"message":"hello","topic":"Unknown"}""")
+        }.status)
+        assertEquals(0, creates)
+        assertEquals(HttpStatusCode.NoContent, client.post("/notify") {
+            bearerAuth("bearer"); contentType(ContentType.Text.Plain); setBody("hello")
+        }.status)
+        assertEquals(HttpStatusCode.ServiceUnavailable, client.post("/notify") {
+            bearerAuth("bearer"); contentType(ContentType.Text.Plain); setBody("again")
+        }.status)
+        telegram.close()
+    }
+
     private fun config() = Config("secret", "chat", emptyList(), "bearer", 8080,
         Files.createTempDirectory("safe-api").resolve("threads.json").toString())
 }

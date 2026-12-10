@@ -21,7 +21,7 @@ data class Config(
             val chatId = env("TELEGRAM_CHAT_ID")
             val threads = parseThreads(System.getenv("TELEGRAM_THREADS_JSON"))
             val bearer = env("NOTIFY_BEARER_TOKEN")
-            val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
+            val port = System.getenv("PORT")?.let { requireNotNull(it.toIntOrNull()) { "PORT must be an integer" } } ?: 8080
             require(port in 1..65535) { "PORT must be 1-65535" }
             return Config(
                 telegramBotToken = token,

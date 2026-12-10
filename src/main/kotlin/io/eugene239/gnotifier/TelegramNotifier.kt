@@ -52,7 +52,7 @@ object TelegramNotifier {
                     ?.toLong()?.coerceIn(1, 86400) ?: 1L
                 return SendResult.Retry(seconds, rateLimited = response.status.value == 429)
             }
-            if (result == null) return SendResult.TelegramError
+            if (result == null) return SendResult.Retry()
             if (response.status != HttpStatusCode.OK || result["ok"]?.jsonPrimitive?.booleanOrNull != true) {
                 val code = result["error_code"]?.jsonPrimitive?.intOrNull
                 log.warn("Telegram send rejected: status={} code={}", response.status.value, code)

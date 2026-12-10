@@ -18,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -28,7 +30,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 internal const val MAX_BODY_BYTES = 8192
-private val log = LoggerFactory.getLogger("io.eugene239.gnotifier")
+private val appLogger = LoggerFactory.getLogger("io.eugene239.gnotifier")
 private val requestJson = Json { ignoreUnknownKeys = true }
 
 fun main() {
@@ -59,6 +61,7 @@ fun Application.notificationModule(config: Config, httpClient: HttpClient) {
         throw e
     }
     val requests = RateLimiter(config.requestsPerMinute)
+    val admission = Mutex()
     install(ContentNegotiation) { json() }
     install(StatusPages) {
         exception<Throwable> { call, cause ->
@@ -67,12 +70,12 @@ fun Application.notificationModule(config: Config, httpClient: HttpClient) {
                 is IdempotencyConflictException -> call.respondText("Idempotency key already used with a different payload", status = HttpStatusCode.Conflict)
                 is OutboxFullException -> call.respondText("Outbox capacity reached", status = HttpStatusCode.ServiceUnavailable)
                 is IOException -> {
-                    log.error("Persistent storage unavailable")
+                    appLogger.error("Persistent storage unavailable")
                     call.respondText("Persistent storage unavailable", status = HttpStatusCode.ServiceUnavailable)
                 }
                 else -> {
                     // Exception text can include credentials or notification content.
-                    log.error("Unhandled failure: {}", cause.javaClass.simpleName)
+                    appLogger.error("Unhandled failure: {}", cause.javaClass.simpleName)
                     call.respond(HttpStatusCode.InternalServerError)
                 }
             }
@@ -89,7 +92,7 @@ fun Application.notificationModule(config: Config, httpClient: HttpClient) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: IOException) {
-                    log.error("Outbox retry paused: persistent storage unavailable")
+                    appLogger.error("Outbox retry paused: persistent storage unavailable")
                 }
                 delay(1000)
             }
@@ -130,7 +133,7 @@ fun Application.notificationModule(config: Config, httpClient: HttpClient) {
             val channel = call.receiveChannel()
             val bytes = channel.readRemaining(MAX_BODY_BYTES.toLong() + 1).readByteArray()
             if (bytes.size > MAX_BODY_BYTES) {
-                channel.cancel()
+                channel.cancel(null)
                 call.respond(HttpStatusCode.PayloadTooLarge)
                 return@post
             }
@@ -167,31 +170,32 @@ fun Application.notificationModule(config: Config, httpClient: HttpClient) {
             val fingerprint = DeliveryOutbox.digest(requestJson.encodeToString(payload))
             call.response.header("Delivery-ID", id)
             call.response.header(HttpHeaders.Location, "/deliveries/$id")
-            val existing = outbox.existing(id, fingerprint)
-            if (existing != null) {
-                call.deliveryResponse(existing)
-                return@post
-            }
-            var threadId = payload.threadId
-            if (threadId != null && topics.list().none { it.threadId == threadId }) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
-            if (payload.topic != null) {
-                threadId = try {
-                    topics.resolve(payload.topic) { TelegramNotifier.createTopic(httpClient, config, it) }
-                } catch (e: TopicPolicyException) {
-                    call.response.header(HttpHeaders.RetryAfter, "60")
-                    call.respondText(if (e.disabled) "Automatic topic creation is disabled" else "Topic creation limit reached",
-                        status = if (e.disabled) HttpStatusCode.Forbidden else HttpStatusCode.TooManyRequests)
-                    return@post
-                } catch (_: TopicCreationException) {
-                    call.respond(HttpStatusCode.BadGateway)
+            val enqueued = admission.withLock {
+                val existing = outbox.existing(id, fingerprint)
+                if (existing != null) return@withLock existing
+                outbox.ensureCapacity()
+                var threadId = payload.threadId
+                if (threadId != null && topics.list().none { it.threadId == threadId }) {
+                    call.respond(HttpStatusCode.BadRequest)
                     return@post
                 }
+                if (payload.topic != null) {
+                    threadId = try {
+                        topics.resolve(payload.topic) { TelegramNotifier.createTopic(httpClient, config, it) }
+                    } catch (e: TopicPolicyException) {
+                        call.response.header(HttpHeaders.RetryAfter, "60")
+                        call.respondText(if (e.disabled) "Automatic topic creation is disabled" else "Topic creation limit reached",
+                            status = if (e.disabled) HttpStatusCode.Forbidden else HttpStatusCode.TooManyRequests)
+                        return@post
+                    } catch (_: TopicCreationException) {
+                        call.respond(HttpStatusCode.BadGateway)
+                        return@post
+                    }
+                }
+                outbox.enqueue(id, fingerprint, text, threadId)
             }
-            outbox.enqueue(id, fingerprint, text, threadId)
-            val status = outbox.deliver(id) { message, thread -> TelegramNotifier.send(httpClient, config, message, thread) }
+            val status = if (enqueued.state == DeliveryState.PENDING)
+                outbox.deliver(id) { message, thread -> TelegramNotifier.send(httpClient, config, message, thread) } else enqueued
             call.deliveryResponse(requireNotNull(status))
         }
     }

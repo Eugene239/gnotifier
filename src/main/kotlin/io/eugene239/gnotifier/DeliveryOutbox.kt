@@ -88,6 +88,12 @@ class DeliveryOutbox(
         entry.status()
     }
 
+    suspend fun ensureCapacity() = mutex.withLock {
+        flush()
+        cleanup()
+        if (entries.size >= capacity) throw OutboxFullException()
+    }
+
     suspend fun status(id: String): DeliveryStatus? = mutex.withLock { flush(); entries[id]?.status() }
 
     suspend fun existing(id: String, fingerprint: String): DeliveryStatus? = mutex.withLock {
@@ -100,6 +106,7 @@ class DeliveryOutbox(
 
     suspend fun due(): List<String> = mutex.withLock {
         flush()
+        if (cooldownUntil > now()) return@withLock emptyList()
         entries.values.filter { it.state == DeliveryState.PENDING && it.nextAttempt <= now() }
             .sortedBy { it.updatedAt }.take(20).map { it.id }
     }

@@ -79,7 +79,7 @@ This is **at-least-once processing with bounded retries**, not exactly-once Tele
 | `502` | Topic creation failed, or delivery permanently failed/exhausted its attempts |
 | `503` | Persistent storage unavailable or outbox full; no successful delivery confirmation |
 
-For `202`, poll the authenticated delivery endpoint. Do not resubmit with a new key merely because delivery is pending. For `503`/network errors, retry using the **same key**. Topic creation is attempted before outbox admission, so a full/unwritable outbox may leave a newly created topic without a notification.
+For `202`, poll the authenticated delivery endpoint. Do not resubmit with a new key merely because delivery is pending. For `503`/network errors, retry using the **same key**. Outbox capacity is checked before creating a topic. A storage failure after topic creation may still leave that topic without a notification.
 
 `GET /deliveries/<id>` requires the same bearer token and returns:
 
