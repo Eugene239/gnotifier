@@ -2,13 +2,13 @@
 
 A small self-hosted HTTP relay that sends notifications to one Telegram chat. Clients can send a topic name instead of looking up Telegram IDs. The service creates unknown topics, saves their IDs, and loads the catalog into memory on startup.
 
-Built with Kotlin, Ktor and JDK 21. Licensed under [MIT](LICENSE).
+Built with Kotlin, Ktor and JDK 25. Licensed under [MIT](LICENSE).
 
 ## Quick start
 
 Create a Telegram bot using [BotFather](https://t.me/BotFather), add it to your chat, and give it permission to send messages. For named topics in a group, enable **Topics** in a **supergroup** and grant the bot administrator rights with **Manage Topics** (`can_manage_topics`). Ordinary channels and non-forum groups cannot host forum topics. See [Telegram's topic API](https://core.telegram.org/bots/api#createforumtopic).
 
-Build from source (JDK 21 is required):
+Build from source (JDK 25 is required):
 
 ```bash
 ./gradlew test buildFatJar
@@ -152,4 +152,4 @@ The webhook request has bounded connection/request timeouts and does not follow 
 
 ## Development and security
 
-Run `./gradlew test buildFatJar` with JDK 21. Tests mock Telegram and cover routing, byte limits, persistence/restart, idempotency, concurrency, quotas and retry behavior. CI also builds the Docker image. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).
+Run `./gradlew test buildFatJar` with JDK 25. Tests mock Telegram and cover routing, byte limits, persistence/restart, idempotency, concurrency, quotas and retry behavior. CI also builds the Docker image. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).

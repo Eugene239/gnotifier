@@ -4,7 +4,7 @@ Use English for documentation, issues, pull requests, code comments and API mess
 
 ## Development
 
-Install JDK 21, clone the repository and run:
+Install JDK 25, clone the repository and run:
 
 ```bash
 ./gradlew test buildFatJar

@@ -4,9 +4,9 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 plugins {
-    kotlin("jvm") version "2.3.20"
-    kotlin("plugin.serialization") version "2.3.20"
-    id("io.ktor.plugin") version "3.4.1"
+    kotlin("jvm") version "2.5.0"
+    kotlin("plugin.serialization") version "2.5.0"
+    id("io.ktor.plugin") version "3.6.2"
 }
 
 group = "io.eugene239.gnotifier"
@@ -67,11 +67,11 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("io.ktor:ktor-client-mock")
     testImplementation("io.ktor:ktor-server-test-host")
-    runtimeOnly("ch.qos.logback:logback-classic:1.5.16")
+    runtimeOnly("ch.qos.logback:logback-classic:1.6.8")
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)
 }
 
 sourceSets {
